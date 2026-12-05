@@ -25,9 +25,20 @@ wheels/
 *.egg
 
 # Virtual environments
+.venv/
 venv/
 env/
 ENV/
+
+# Local configuration and build output
+/settings.json
+.env
+.env.*
+!.env.example
+*.exe
+*.pfx
+*.p12
+*.key
 
 # IDE files
 .vscode/

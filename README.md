@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ GARTIC AUTODRAW AI STUDIO PRO (v2.6.0)
+# ⚡ GARTIC AUTODRAW AI STUDIO PRO (v2.7.0)
 ### 🎨 The Ultimate Next-Gen Auto-Draw Engine for Gartic Phone & Gartic.io
 **Ultra-Realistic • 18-Color Official Palette • 2K / 4K Native • Sub-Millisecond Win32 C Driver**
 
@@ -22,6 +22,22 @@
 ---
 
 </div>
+
+## Windows EXE
+
+[GitHub Releases](https://github.com/toprakahmetaydogmus/gartic-autodraw-pro/releases/latest) sayfasından Windows x64 EXE dosyasını indirip çalıştırın. EXE ile çalışırken Python kurulumu gerekmez. Release'teki SHA-256 dosyasını PowerShell'de `Get-FileHash .\GarticAutoDrawPro-v2.7.0-win-x64.exe -Algorithm SHA256` çıktısıyla karşılaştırabilirsiniz.
+
+Bir görsel yükleyin, Gartic Phone çizim ekranını açın ve **F8**'e basın. Doğal Portre modunda siyah kullanımı ve fırça boyutu ayarlanabilir. Çizimi tura göndermek için oyun içindeki **Bitti** düğmesini kullanın. Acil durdurma için **F10** veya **Esc** tuşuna basın.
+
+### Kaynaktan EXE oluşturma
+
+Windows x64 üzerinde Python 3.12 ve depodaki PyInstaller tanımını kullanın. Çıktı `dist\GarticAutoDrawPro.exe` konumuna yazılır.
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements-build.txt
+.\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm GarticAutoDrawPro.spec
+```
 
 ## 📑 İçindekiler / Table of Contents
 - [✨ Neden En İyisi? (Karşılaştırma Tablosu)](#-neden-en-iyisi-karşılaştırma-tablosu)
@@ -57,25 +73,20 @@
 
 ## 🌟 Temel Yetenekler & Özellikler
 
-### 0. 🔍 Gerçek Zamanlı Bilgisayarlı Görü (CV) Ekran Taraması (Her Ekrana Otomatik Uyum)
-Artık ekran çözünürlüğünüz, Windows DPI ölçeklemeniz (%100, %125, %150) veya tarayıcı pencerenizin boyutu ne olursa olsun:
-- **Tek Tıkla Ekran Taraması:** `🔍 EKRANI TARA & TAM AYARLA (CV)` butonuna bastığınızda, OpenCV renk kümeleme algoritması Gartic Phone tuvalini ve 18 renk butonunun merkezini **35 milisaniyede** otomatik olarak bulur ve kilitler.
+### 0. 🔍 Gerçek Zamanlı Ekran Taraması
+- **Otomatik algılama.** Gartic Phone çizim ekranı görünürken uygulama tuvali, renk paletini ve fırça düğmelerini arar. Tuval algılanamazsa **F6** ile alanı seçebilirsiniz.
 - **Hazır Çözünürlük Önayarları:** Açılır menüden `1080p Full HD`, `2K QHD (2560x1440)`, `4K Ultra HD` veya `Laptop (1366x768 / 1536x864)` modunu tek tıkla seçebilirsiniz.
-- **Kusursuz Renk Geçişleri:** 45ms tıklama süresi ve 75ms React durum stabilizasyonu sayesinde çizim esnasında renkler oyunda takılmadan, atlamadan tam zamanında değişir.
 
-### 1. 👑 Tek Tıkla "ULTRA MAX PRO KALİTE" ve 5 Hızlı Sanatsal Stil
+### 1. 👑 Doğal Portre ve 5 Hızlı Sanatsal Stil
 Arayüzdeki hazır stil butonlarıyla istediğiniz sanat tarzını tek tıkla uygulayabilirsiniz:
-- **👑 Portre (Ultra Max):** 480px Ultra HD detay, göz bebekleri, kirpikler, canlı ten rengi katmanı ve en ince siyah vektör konturlar.
+- **👑 Doğal Portre.** Kaynak görseldeki ten tonlarını koruyan gölgeleme, isteğe bağlı siyah kullanımı ve ayarlanabilir fırça inceliği.
 - **🎌 Anime / Manga:** Bilateral filtreli cell-shaded pürüzsüz ten alanları, canlı renkler ve keskin manga çizgi hatları.
 - **🎭 Siber / Neon Pop-Art:** Yüksek kontrast ve doygunlukla parlayan neon renkler (`hot_pink`, `light_blue`, `yellow`) ve koyu arka plan temizliği.
 - **✏️ Sanatsal Eskiz:** Atkinson fotogerçekçi siyah/beyaz tarama, klasik karakalem dokusu.
 - **👾 Retro 8-Bit Piksel:** 64px blok kuantizasyonu, yatay run-length birleştirme ve renk bazlı gruplama ile 5 kat daha hızlı çizilen nostaljik piksel sanatı.
 
-### 2. ⏱️ Round Süre Garantisi (Gartic Phone 80s Zaman Yönetimi)
-Gartic Phone oyununda round süreleri genellikle 80 saniyedir. Çiziminizin süre bitmeden önce %100 tamamlanması için:
-- **70 sn (Önerilen):** Çizgileri 70 saniyeye göre akıllıca ölçekler; sürenin bitmesine 10 saniye kala çizimi tamamlayarak çizimin kaybolmasını önler.
-- **55 sn (Hızlı Round):** Hızlı oyun odaları için optimize edilmiş süper hızlı mod.
-- **90 sn & Limitsiz:** Özel odalar ve maksimum detay isteyenler için sınırsız çizgi modu.
+### 2. ⏱️ Tur Süresi Hedefi
+Odanın süresine göre 55, 70 veya 90 saniye hedefi seçebilirsiniz. Portre planı hedefe yaklaşmak için çözünürlüğü ayarlar ve **Bitti** adımı için süre ayırır. **Limitsiz** seçeneği süreye göre çözünürlük azaltmayı kapatır.
 
 ### 3. 🖥️ Otomatik Pencere Odaklama (Auto-Focus Window)
 Geri sayım başladığında (3..2..1) Win32 API'leri aracılığıyla açık olan Gartic Phone tarayıcı penceresi otomatik olarak öne getirilir ve odaklanır; kullanıcının manuel olarak pencere değiştirmesine gerek kalmaz.
@@ -191,7 +202,7 @@ Pencere odakta olmasa bile arkaplanda çalışan global kısayollar:
 
 ```
 [F6]        : 2-Tık Tuval Kalibrasyonu (Sol-Üst ve Sağ-Alt)
-[F7]        : Tuval Sınırlarını Test Et (Fare sınırları gezer)
+[F7]        : Görünür kalem ve fırça boyutunu seç
 [F8]        : Otomatik Çizimi Başlat (3 sn geri sayım)
 [F9]        : Çizimi Duraklat / Devam Ettir
 [F10 / ESC] : ACİL DURDUR (Fareyi anında serbest bırakır)
@@ -204,7 +215,7 @@ Pencere odakta olmasa bile arkaplanda çalışan global kısayollar:
 ### Sistem Gereksinimleri
 - **İşletim Sistemi:** Windows 10 veya Windows 11 (64-bit)
 - **Ekran Çözünürlüğü:** 2K (2560x1440), Full HD (1920x1080) veya 4K
-- **Python:** 3.10, 3.11, 3.12 veya 3.14
+- **Kaynaktan çalıştırma:** Python 3.12 ile doğrulandı.
 
 ### 1. Klonlama ve Paket Yükleme
 ```bash
@@ -239,7 +250,7 @@ python main.py
    - Üstteki **`🎯 Paleti Test Et`** butonuna tıklayın. Fare imleciniz sırayla 18 rengin tam merkezinde durarak size butonları gösterecektir.
 6. **Çizimi Başlatın:**
    - **`F8`** kısayol tuşuna veya yeşil **`🚀 Çizmeye Başla`** butonuna basın.
-   - 3 saniyelik sesli geri sayım başlar, Gartic Phone penceresi otomatik öne gelir ve 18 renkle çizim eksiksiz başlar!
+   - Geri sayımın ardından uygulama Gartic Phone çizim penceresini kontrol eder. Çizimi tura göndermek için oyun içindeki **Bitti** düğmesine basın.
 
 ---
 
@@ -255,9 +266,9 @@ Python kurmak istemeyenler için repoya doğrudan tarayıcıda çalışan bir Us
 
 ## 🔒 Güvenlik & Gizlilik İlkeleri
 
-- **Sıfır Kişisel Veri:** Kodlarda veya git geçmişinde hiçbir şahsi dosya, token veya yerel bilgisayar yolu bulunmaz.
-- **%100 Çevrimdışı / Yerel Çalışma:** Görselleriniz hiçbir harici sunucuya veya bulut yapay zekasına yüklenmez. Bilgisayarınızın RAM belleğinde işlenir ve silinir.
-- **API Anahtarsız:** Herhangi bir OpenAI, Claude veya ücretli API anahtarı gerektirmez; tamamen açık kaynak ve ücretsizdir.
+- Görsel işleme bilgisayarınızda gerçekleşir ve API anahtarı gerektirmez.
+- Web araması, şablonlar ve URL'den yükleme, seçtiğinizde ilgili görsel kaynağına bağlanır. Oyuna sunulan çizim Gartic'in tur gönderme akışını kullanır.
+- Paketlenmiş EXE, çalışma ayarlarını Windows'un yerel kullanıcı veri klasöründe saklar. Release paketi uygulama dosyaları, yerleşik örnek ve çalışma bağımlılıklarını içerir.
 
 ---
 

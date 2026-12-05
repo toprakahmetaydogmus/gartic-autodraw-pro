@@ -16,6 +16,20 @@ import win32con
 
 from core.gartic_palette import GARTIC_PALETTE_GRID, GARTIC_PALETTE_RGB
 
+_BRIGHT_SWATCH_ROWS = (
+    ((0, 0, 0), (169, 169, 169), (0, 135, 255)),
+    ((255, 255, 255), (255, 255, 255), (68, 255, 255)),
+    ((3, 191, 59), (250, 0, 0), (245, 111, 37)),
+    ((35, 255, 103), (255, 0, 38), (255, 198, 73)),
+    ((255, 185, 52), (250, 0, 131), (255, 150, 146)),
+    ((255, 255, 68), (255, 0, 234), (255, 255, 255)),
+)
+_BRIGHT_SWATCH_RGB = {
+    name: rgb
+    for palette_row, bright_row in zip(GARTIC_PALETTE_GRID, _BRIGHT_SWATCH_ROWS)
+    for (name, _), rgb in zip(palette_row, bright_row)
+}
+
 
 class ScreenResolutionPresets:
     """
@@ -135,120 +149,85 @@ class ScreenScannerCV:
         return cls.detect_from_image_array(screen_rgb)
 
     @classmethod
+    def detect_palette(cls, screen_rgb: np.ndarray) -> Dict[str, Tuple[int, int]]:
+        """Locate and verify the Gartic Phone swatch grid in a single window image."""
+        standard = cls._detect_palette_colors(screen_rgb, GARTIC_PALETTE_RGB)
+        if len(standard) == len(GARTIC_PALETTE_RGB):
+            return standard
+        bright = cls._detect_palette_colors(screen_rgb, _BRIGHT_SWATCH_RGB)
+        return max((standard, bright), key=len)
+
+    @classmethod
+    def _detect_palette_colors(cls, screen_rgb, swatch_rgb):
+        height, width = screen_rgb.shape[:2]
+
+        def centers(name):
+            rgb = np.array(swatch_rgb[name], dtype=np.int16)
+            mask = cv2.inRange(screen_rgb, np.maximum(rgb - 8, 0).astype(np.uint8),
+                               np.minimum(rgb + 8, 255).astype(np.uint8))
+            _, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+            return [
+                (float(x), float(y))
+                for (x, y), (_, _, w, h, area) in zip(centroids[1:], stats[1:])
+                if 6 <= w <= 160 and 6 <= h <= 160
+                and 0.5 <= w / h <= 2 and area >= w * h * 0.35
+            ]
+
+        def verified(grid, pitch):
+            result = {}
+            radius = max(3, round(pitch * 0.28))
+            for name, (x, y) in grid.items():
+                if radius <= x < width - radius and radius <= y < height - radius:
+                    rgb = np.array(swatch_rgb[name], dtype=np.int16)
+                    patch = screen_rgb[y - radius:y + radius + 1, x - radius:x + radius + 1]
+                    if np.mean(np.all(np.abs(patch - rgb) <= 12, axis=2)) >= 0.5:
+                        result[name] = (x, y)
+            return result
+
+        yellow, pink, peach = (centers(name) for name in ("yellow", "hot_pink", "skin_peach"))
+        anchors = [(centers("dark_blue"), 2, 5), (centers("red"), 1, 2),
+                   (centers("dark_green"), 0, 3)]
+        best = {}
+        for x, bottom_y in yellow:
+            for pink_x, pink_y in pink:
+                pitch = pink_x - x
+                if not 8 <= pitch <= 180 or abs(bottom_y - pink_y) > pitch * 0.18:
+                    continue
+                if not any(abs(px - x - 2 * pitch) <= pitch * 0.18
+                           and abs(py - bottom_y) <= pitch * 0.18 for px, py in peach):
+                    continue
+                for positions, column, rows in anchors:
+                    for ax, ay in positions:
+                        row_pitch = (bottom_y - ay) / rows
+                        if not 0.65 * pitch <= row_pitch <= 1.55 * pitch:
+                            continue
+                        if abs(ax - x - column * pitch) > pitch * 0.18:
+                            continue
+                        grid = cls.generate_all_palette_coords(
+                            (round(x), round(bottom_y - 5 * row_pitch)),
+                            (round(x + 2 * pitch), round(bottom_y)),
+                        )
+                        found = verified(grid, pitch)
+                        if len(found) > len(best):
+                            best = found
+                        if len(best) == len(GARTIC_PALETTE_RGB):
+                            return best
+        return best if len(best) >= 12 else {}
+
+    @classmethod
     def detect_from_image_array(cls, screen_rgb: np.ndarray) -> Tuple[bool, str, dict]:
         """Runs computer vision detection on any given RGB numpy image."""
-        screen_h, screen_w, _ = screen_rgb.shape
-
-        # Helper to find centroid of a specific RGB color
-        def find_cluster_center(rgb: List[int], tol: int = 24) -> Optional[Tuple[int, int]]:
-            diff = np.abs(screen_rgb - np.array(rgb, dtype=np.int16))
-            m = np.all(diff < tol, axis=2)
-            ys, xs = np.where(m)
-            if len(xs) >= 40:
-                return int(np.median(xs)), int(np.median(ys))
-            return None
-
-        # Key distinct colors in Gartic Phone:
-        # Col 0, Row 5: Yellow [255, 193, 38]
-        # Col 1, Row 5: Hot Pink [255, 0, 143]
-        # Col 2, Row 5: Peach [254, 175, 168]
-        # Col 2, Row 0: Dark Blue [0, 80, 205]
-        # Col 1, Row 3: Red [255, 0, 19]
-        # Col 0, Row 2: Dark Green [1, 116, 32]
-        c_yellow = find_cluster_center([255, 193, 38])
-        c_pink = find_cluster_center([255, 0, 143])
-        c_peach = find_cluster_center([254, 175, 168])
-        c_dblue = find_cluster_center([0, 80, 205])
-        c_red = find_cluster_center([255, 0, 19])
-        c_dgreen = find_cluster_center([1, 116, 32])
-
-        palette_found = False
-        pt_black = None
-        pt_peach = None
-        col_step = 0.0
-        row_step = 0.0
-
-        if c_pink and (c_peach or c_yellow):
-            palette_found = True
-
-            # Calculate col_step
-            if c_yellow and c_peach:
-                col_step = (c_peach[0] - c_yellow[0]) / 2.0
-            elif c_pink and c_peach:
-                col_step = float(c_peach[0] - c_pink[0])
-            else:
-                col_step = float(c_pink[0] - c_yellow[0])
-
-            # Calculate row_step
-            if c_red and c_pink:
-                row_step = (c_pink[1] - c_red[1]) / 2.0
-            elif c_dblue and c_peach:
-                row_step = (c_peach[1] - c_dblue[1]) / 5.0
-            elif c_dgreen and c_yellow:
-                row_step = (c_yellow[1] - c_dgreen[1]) / 3.0
-            else:
-                row_step = col_step * 1.09
-
-            # Anchor from bottom row (Row 5)
-            ref_x = c_yellow[0] if c_yellow else (c_pink[0] - col_step)
-            ref_y = c_yellow[1] if c_yellow else c_pink[1]
-
-            black_x = int(round(ref_x))
-            black_y = int(round(ref_y - 5.0 * row_step))
-            peach_x = int(round(ref_x + 2.0 * col_step))
-            peach_y = int(round(ref_y))
-
-            pt_black = (black_x, black_y)
-            pt_peach = (peach_x, peach_y)
-
-        # 2. Canvas Detection
-        best_canvas = None
-
-        if palette_found and pt_peach:
-            # Search canvas strictly to the right of the palette
-            sub_x = pt_peach[0] + 12
-            if sub_x < screen_w:
-                sub_img = screen_rgb[:, sub_x:]
-                # Canvas has light / white background
-                gray_sub = cv2.cvtColor(sub_img, cv2.COLOR_RGB2GRAY)
-                # Threshold for canvas white surface (tolerant to user sketches on canvas)
-                _, th = cv2.threshold(gray_sub, 215, 255, cv2.THRESH_BINARY)
-                # Morphological close to merge drawing gaps
-                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))
-                closed = cv2.morphologyEx(th, cv2.MORPH_CLOSE, kernel)
-                cnts, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-                best_area = 0
-                for c in cnts:
-                    bx, by, bw, bh = cv2.boundingRect(c)
-                    if bw > (screen_w * 0.20) and bh > (screen_h * 0.20):
-                        area = bw * bh
-                        if area > best_area:
-                            best_area = area
-                            best_canvas = (bx + sub_x, by, bw, bh)
-
-        # If palette was found:
-        if palette_found and pt_black and pt_peach:
-            palette_coords = cls.generate_all_palette_coords(pt_black, pt_peach)
-
-            # If canvas was found:
-            if best_canvas:
-                cx, cy, cw, ch = best_canvas
-            else:
-                # Estimate canvas from palette dimensions
-                cx = pt_peach[0] + int(col_step * 1.6)
-                cy = pt_black[1] - int(row_step * 0.4)
-                cw = int(col_step * 24.0)
-                ch = int(row_step * 17.5)
-                best_canvas = (cx, cy, cw, ch)
-
-            # Toolbar buttons (right side of canvas): Pen is Row 0 Col 0, aligned with Palette Row 0 (pt_black[1] + 7)
-            pen_tool = (int(cx + cw + col_step * 1.02), int(pt_black[1] + 7))
+        palette_coords = cls.detect_palette(screen_rgb)
+        pt_black = palette_coords.get("black")
+        pt_peach = palette_coords.get("skin_peach")
+        best_canvas = cls.find_drawing_canvas(screen_rgb, palette_coords)
+        if best_canvas and pt_black and pt_peach:
+            cx, cy, cw, ch = best_canvas
+            col_step = (pt_peach[0] - pt_black[0]) / 2
+            row_step = (pt_peach[1] - pt_black[1]) / 5
+            pen_tool, brush_buttons = cls.detect_brush_controls(screen_rgb, best_canvas, palette_coords)
             eraser_tool = (int(cx + cw + col_step * 2.12), int(pt_black[1] + 7))
             bucket_tool = (int(cx + cw + col_step * 2.12), int(pt_black[1] + row_step * 3.1))
-            pen_thin = pen_tool
-            pen_medium = (int(cx + cw * 0.109), int(cy + ch * 1.074))
-
             result = {
                 "canvas": best_canvas,
                 "palette_black": pt_black,
@@ -257,10 +236,10 @@ class ScreenScannerCV:
                 "pen_tool": pen_tool,
                 "eraser_tool": eraser_tool,
                 "bucket_tool": bucket_tool,
-                "pen_thin": pen_thin,
-                "pen_medium": pen_medium,
+                "pen_thin": pen_tool,
+                "pen_medium": brush_buttons[0] if brush_buttons else None,
             }
-            msg = f"✅ Gartic Phone Algılandı! Tuval: {best_canvas[2]}x{best_canvas[3]}px, 18 Renk Paleti ve Araçlar tam kilitlendi."
+            msg = f"Gartic tuvali algılandı · {cw} × {ch} px · {len(palette_coords)} renk"
             return True, msg, result
 
         # If palette was NOT found on screen:
@@ -271,32 +250,121 @@ class ScreenScannerCV:
         return False, msg, preset
 
     @staticmethod
-    def focus_gartic_browser_window() -> bool:
-        """
-        Finds open browser window running Gartic Phone and brings it cleanly to the foreground.
-        """
+    def find_drawing_canvas(screen_rgb, swatches):
+        """Locate the light drawing surface to the right of the visible palette."""
+        first = swatches.get("black")
+        last = swatches.get("skin_peach")
+        if first is None or last is None:
+            return None
+        pitch = (last[0] - first[0]) / 2
+        if pitch < 8:
+            return None
+        start_x = last[0] + round(pitch * 0.45)
+        light = cv2.inRange(screen_rgb[:, start_x:], (220, 220, 220), (255, 255, 255))
+        gap = max(3, round(pitch * 0.25) | 1)
+        closed = cv2.morphologyEx(light, cv2.MORPH_CLOSE, np.ones((gap, gap), dtype=np.uint8))
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        candidates = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            x += start_x
+            if (w >= 6 * pitch and h >= 4 * pitch and 1.15 <= w / h <= 2.6
+                    and 0.55 <= (x - last[0]) / pitch <= 4.1
+                    and y < first[1] and last[1] < y + h < last[1] + 8 * pitch
+                    and cv2.contourArea(contour) > 0.55 * w * h):
+                candidates.append((x, y, w, h))
+        return max(candidates, key=lambda rect: rect[2] * rect[3], default=None)
+
+    @staticmethod
+    def detect_brush_controls(screen_rgb, canvas, swatches):
+        """Find the pen button and five horizontal brush-size buttons at live screen scale."""
+        first = swatches.get("black")
+        last = swatches.get("skin_peach")
+        if first is None or last is None:
+            return None, []
+        pitch = (last[0] - first[0]) / 2
+        if pitch < 8:
+            return None, []
+
+        height, width = screen_rgb.shape[:2]
+        x, y, w, h = canvas
+        bottom, right = y + h, x + w
+        left = max(0, round(x - 0.4 * pitch))
+        top = min(height, round(bottom + 0.52 * pitch))
+        brush_roi = screen_rgb[top:min(height, round(bottom + 2.7 * pitch)),
+                              left:min(width, round(x + 7.6 * pitch))]
+        buttons = []
+        if min(brush_roi.shape[:2]) >= pitch:
+            gray = cv2.cvtColor(brush_roi, cv2.COLOR_RGB2GRAY)
+            circles = cv2.HoughCircles(
+                cv2.GaussianBlur(gray, (5, 5), 1.1), cv2.HOUGH_GRADIENT, 1,
+                minDist=round(0.9 * pitch), param1=75, param2=17,
+                minRadius=round(0.30 * pitch), maxRadius=round(0.61 * pitch),
+            )
+            if circles is not None:
+                points = sorted((round(u + left), round(v + top)) for u, v, _ in circles[0])
+                for i in range(len(points) - 4):
+                    row = points[i:i + 5]
+                    gaps = np.diff([u for u, _ in row])
+                    ys = [v for _, v in row]
+                    if (0.35 * pitch <= row[0][0] - x <= 1.45 * pitch
+                            and np.all((gaps >= 1.05 * pitch) & (gaps <= 1.85 * pitch))
+                            and np.ptp(gaps) <= 0.35 * pitch and max(ys) - min(ys) <= 0.24 * pitch):
+                        buttons = row
+                        break
+
+        left = min(width, round(right + 0.35 * pitch))
+        top = max(0, round(first[1] - 1.05 * pitch))
+        tools_roi = screen_rgb[top:min(height, round(first[1] + 1.20 * pitch)),
+                              left:min(width, round(right + 4.35 * pitch))]
+        if min(tools_roi.shape[:2]) < pitch:
+            return None, buttons
+        edges = cv2.Canny(cv2.cvtColor(tools_roi, cv2.COLOR_RGB2GRAY), 35, 90)
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        centers = []
+        for contour in contours:
+            u, v, bw, bh = cv2.boundingRect(contour)
+            if (0.85 * pitch <= bw <= 1.8 * pitch and 0.85 * pitch <= bh <= 1.85 * pitch
+                    and cv2.contourArea(contour) >= 0.72 * bw * bh):
+                centers.append((round(left + u + bw / 2), round(top + v + bh / 2)))
+        candidates = [
+            (u, v) for u, v in centers
+            if 0.85 * pitch <= u - right <= 2.05 * pitch and abs(v - first[1]) <= 0.30 * pitch
+            and any(1.10 * pitch <= other_x - u <= 2.05 * pitch and abs(other_y - v) <= 0.22 * pitch
+                    for other_x, other_y in centers)
+        ]
+        pen = min(candidates, key=lambda pt: abs(pt[0] - right - 1.55 * pitch), default=None)
+        return pen, buttons
+
+    @staticmethod
+    def focus_gartic_browser_window() -> Optional[int]:
+        """Return the foreground Gartic browser window handle, if activation succeeds."""
         import win32gui
-        target_hwnd = None
+
+        candidates = []
 
         def _enum_cb(hwnd, _):
-            nonlocal target_hwnd
             if win32gui.IsWindowVisible(hwnd):
                 title = win32gui.GetWindowText(hwnd).lower()
-                if "gartic" in title:
-                    target_hwnd = hwnd
-                elif target_hwnd is None and any(b in title for b in ["chrome", "edge", "opera", "brave", "firefox"]):
-                    target_hwnd = hwnd
+                browser = win32gui.GetClassName(hwnd) in ("Chrome_WidgetWin_1", "MozillaWindowClass")
+                if browser and ("gartic phone" in title or "gartic.io" in title):
+                    candidates.append(hwnd)
 
         try:
             win32gui.EnumWindows(_enum_cb, None)
-            if target_hwnd:
-                user32 = ctypes.windll.user32
-                user32.ShowWindow(target_hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(target_hwnd)
-                return True
+            active = win32gui.GetForegroundWindow()
+            if active in candidates:
+                return active
+            if candidates:
+                target = candidates[0]
+                if win32gui.IsIconic(target):
+                    win32gui.ShowWindow(target, win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(target)
+                if win32gui.GetForegroundWindow() == target:
+                    return target
         except Exception:
             pass
-        return False
+        return None
 
     @staticmethod
     def generate_all_palette_coords(pt_black: Tuple[int, int], pt_peach: Tuple[int, int]) -> Dict[str, Tuple[int, int]]:

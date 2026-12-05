@@ -27,6 +27,7 @@ MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
 MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MOVE_NOCOALESCE = 0x2000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 
@@ -75,23 +76,19 @@ class Win32MouseController:
         return (pt.x, pt.y)
 
     def set_cursor_pos(self, x: int, y: int):
-        """
-        Moves cursor directly to virtual desktop coordinates (x, y).
-        Uses both SetCursorPos and mouse_event(MOUSEEVENTF_MOVE) to guarantee Chromium receives WM_MOUSEMOVE.
-        """
-        user32.SetCursorPos(int(x), int(y))
-
-        # Also emit native hardware mouse move event with exact 0..65535 normalization
+        """Emit one native move per point, including intermediate turns in a stroke."""
         if self.v_width > 1 and self.v_height > 1:
-            norm_x = int(round((x - self.v_left) * 65535.0 / (self.v_width - 1)))
-            norm_y = int(round((y - self.v_top) * 65535.0 / (self.v_height - 1)))
+            norm_x = max(0, min(65535, (2 * (x - self.v_left) + 1) * 32768 // self.v_width))
+            norm_y = max(0, min(65535, (2 * (y - self.v_top) + 1) * 32768 // self.v_height))
             user32.mouse_event(
-                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE,
                 norm_x,
                 norm_y,
                 0,
                 0,
             )
+        else:
+            user32.SetCursorPos(x, y)
 
     def mouse_down(self, x: Optional[int] = None, y: Optional[int] = None):
         """Presses and holds left mouse button with DOM dispatch delay."""
@@ -111,14 +108,18 @@ class Win32MouseController:
         self.is_mouse_down = False
         time.sleep(0.002)
 
-    def click(self, x: int, y: int, delay: float = 0.02):
+    def click(self, x: int, y: int, delay: float = 0.02, *,
+              can_click: Optional[Callable[[], bool]] = None) -> bool:
         """Performs a single click at (x, y)."""
         self.set_cursor_pos(x, y)
         time.sleep(delay)
+        if can_click is not None and not can_click():
+            return False
         self.mouse_down()
         time.sleep(delay)
         self.mouse_up()
         time.sleep(delay)
+        return True
 
     def emergency_release(self):
         """Emergency killswitch: immediately aborts drawing and releases mouse."""
@@ -161,6 +162,8 @@ class Win32MouseController:
         points: List[Tuple[int, int]],
         point_delay: float = 0.0015,
         interpolation_step: int = 3,
+        *,
+        can_continue: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """
         Draws a continuous ink stroke through points.
@@ -169,28 +172,34 @@ class Win32MouseController:
         if not points or len(points) == 0:
             return True
 
-        if self.should_abort:
+        def allowed():
+            return not self.should_abort and (can_continue is None or can_continue())
+
+        if not allowed():
             return False
 
         # Move to start of stroke
         start_x, start_y = points[0]
         self.set_cursor_pos(start_x, start_y)
-        time.sleep(0.005)
+        time.sleep(0.003)
+        if not allowed():
+            return False
 
-        if len(points) == 1:
+        if all(point == points[0] for point in points):
             self.mouse_down()
-            time.sleep(0.004)
+            time.sleep(0.005)
             # Micro-nudge 1px so HTML5 canvas renders a round dot
-            self.set_cursor_pos(start_x + 1, start_y)
-            time.sleep(0.003)
+            if allowed() and self.is_mouse_down:
+                self.set_cursor_pos(start_x + 1, start_y)
+                time.sleep(0.006)
             self.mouse_up()
-            return True
+            return allowed()
 
         self.mouse_down()
 
         prev_x, prev_y = start_x, start_y
         for i in range(1, len(points)):
-            if self.should_abort:
+            if not allowed():
                 self.mouse_up()
                 return False
 
@@ -198,7 +207,7 @@ class Win32MouseController:
                 if self.is_mouse_down:
                     self.mouse_up()
                 time.sleep(0.05)
-                if self.should_abort:
+                if not allowed():
                     return False
 
             if not self.is_mouse_down:
@@ -213,6 +222,17 @@ class Win32MouseController:
             if dist > interpolation_step and interpolation_step > 0:
                 steps = max(1, int(dist / interpolation_step))
                 for s in range(1, steps + 1):
+                    if not allowed():
+                        self.mouse_up()
+                        return False
+                    if self.is_paused:
+                        while self.is_paused and allowed():
+                            time.sleep(0.05)
+                        if not allowed():
+                            return False
+                        t_prev = (s - 1) / steps
+                        self.set_cursor_pos(int(prev_x + dx * t_prev), int(prev_y + dy * t_prev))
+                        self.mouse_down()
                     t = s / float(steps)
                     ix = int(prev_x + dx * t)
                     iy = int(prev_y + dy * t)
@@ -226,8 +246,10 @@ class Win32MouseController:
 
             prev_x, prev_y = curr_x, curr_y
 
+        # Leave time for the final pointer move to reach the browser before releasing.
+        time.sleep(0.007)
         self.mouse_up()
-        return True
+        return allowed()
 
     def draw_stroke_batches(
         self,
@@ -235,8 +257,11 @@ class Win32MouseController:
         point_delay: float = 0.0015,
         stroke_delay: float = 0.004,
         interpolation_step: int = 3,
-        color_selector_cb: Optional[Callable[[str], None]] = None,
+        color_selector_cb: Optional[Callable[[str], Optional[bool]]] = None,
         stroke_colors: Optional[List[str]] = None,
+        *,
+        reset_abort: bool = True,
+        stop_reason: Optional[Callable[[], Optional[str]]] = None,
     ) -> bool:
         """
         Executes a sequence of strokes.
@@ -244,7 +269,11 @@ class Win32MouseController:
         """
         self.is_drawing = True
         self.is_paused = False
-        self.should_abort = False
+        if reset_abort:
+            self.should_abort = False
+        if self.should_abort:
+            self.is_drawing = False
+            return False
         self.update_virtual_desktop_bounds()
 
         if self.on_state_change:
@@ -252,18 +281,26 @@ class Win32MouseController:
 
         total_strokes = len(strokes)
         current_color = None
+        last_progress = 0.0
+        stopped = None
+
+        def can_continue():
+            nonlocal stopped
+            if stopped is None and stop_reason:
+                stopped = stop_reason()
+            return not self.should_abort and stopped is None
 
         try:
             for idx, stroke in enumerate(strokes):
-                if self.should_abort:
+                if not can_continue():
                     break
 
                 while self.is_paused:
                     time.sleep(0.05)
-                    if self.should_abort:
+                    if not can_continue():
                         break
 
-                if self.should_abort:
+                if not can_continue():
                     break
 
                 # Handle color switching if provided
@@ -271,22 +308,24 @@ class Win32MouseController:
                     col = stroke_colors[idx]
                     if col != current_color:
                         current_color = col
-                        if color_selector_cb:
-                            color_selector_cb(col)
-                            # Give browser DOM / React event loop time to update canvas strokeStyle
-                            time.sleep(0.06)
+                        if color_selector_cb and color_selector_cb(col) is False:
+                            stopped = (stop_reason() if stop_reason else None) or "Durduruldu: Renk seçilemedi."
+                            break
 
                 success = self.draw_continuous_stroke(
                     stroke,
                     point_delay=point_delay,
                     interpolation_step=interpolation_step,
+                    can_continue=can_continue if stop_reason else None,
                 )
 
                 if not success or self.should_abort:
                     break
 
-                if self.on_progress:
+                now = time.monotonic()
+                if self.on_progress and (idx + 1 == total_strokes or now - last_progress >= 0.05):
                     self.on_progress(idx + 1, total_strokes, current_color or "Siyah")
+                    last_progress = now
 
                 if stroke_delay > 0:
                     time.sleep(stroke_delay)
@@ -301,9 +340,9 @@ class Win32MouseController:
                 self.is_mouse_down = False
             self.is_drawing = False
 
-        if self.should_abort:
+        if self.should_abort or stopped:
             if self.on_state_change:
-                self.on_state_change("İptal Edildi")
+                self.on_state_change(stopped or "İptal Edildi")
             return False
 
         if self.on_state_change:

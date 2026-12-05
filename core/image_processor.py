@@ -15,6 +15,7 @@ from core.gartic_palette import (
     PALETTE_NAMES,
 )
 from core.path_optimizer import PathOptimizer
+from core.portrait import estimate_portrait_seconds, quantize_portrait, render_portrait, trace_color_runs
 
 
 class DrawingMode:
@@ -207,6 +208,11 @@ class ImageProcessingEngine:
         dark_thresh: int = 40,
         enable_contour_reinforce: bool = True,
         target_round_time: float = 72.0,
+        *,
+        portrait_black: str = "Yumuşak",
+        canvas_size: Tuple[int, int] = (1000, 733),
+        point_delay: float = 0.0018,
+        stroke_delay: float = 0.004,
     ) -> Tuple[List[List[Tuple[int, int]]], Optional[List[str]], Image.Image]:
         """
         Main processing pipeline.
@@ -255,6 +261,12 @@ class ImageProcessingEngine:
             border_bg = (bg_mask[1:-1, 1:-1] == 1)
             rgb_np[border_bg] = [255, 255, 255]
 
+        if mode == DrawingMode.REALISTIC_COLOR:
+            return self._process_portrait(
+                rgb_np, portrait_black, enable_contour_reinforce, max_strokes,
+                target_round_time, canvas_size, point_delay, stroke_delay,
+            )
+
         gray_np = cv2.cvtColor(rgb_np, cv2.COLOR_RGB2GRAY)
         if remove_dark_bg:
             gray_np[border_bg] = 255
@@ -262,84 +274,7 @@ class ImageProcessingEngine:
         strokes: List[List[Tuple[int, int]]] = []
         stroke_colors: Optional[List[str]] = None
 
-        if mode == DrawingMode.REALISTIC_COLOR:
-            # 18-color Floyd-Steinberg error diffusion
-            indices, rendered_rgb = self.palette_mgr.quantize_and_dither_image(
-                rgb_np, remove_dark_bg=remove_dark_bg, dark_thresh=dark_thresh
-            )
-
-            all_strokes: List[List[Tuple[int, int]]] = []
-            all_colors: List[str] = []
-
-            # Color drawing priority order:
-            # 1. Base / skin tones first
-            # 2. Neutral midtones and hair
-            # 3. Vibrant colors (clothes, glowing headphones)
-            # 4. Black outlines and deep shadows LAST on top!
-            drawing_order = [
-                "skin_peach",
-                "terracotta",
-                "light_gray",
-                "gray",
-                "dark_yellow",
-                "brown",
-                "light_blue",
-                "dark_blue",
-                "light_green",
-                "dark_green",
-                "yellow",
-                "orange",
-                "red",
-                "dark_red",
-                "hot_pink",
-                "magenta",
-                "black",
-            ]
-
-            white_idx = PALETTE_NAMES.index("white")
-
-            for col_name in drawing_order:
-                col_idx = PALETTE_NAMES.index(col_name)
-                # Binary mask for this color
-                mask = (indices == col_idx).astype(np.uint8) * 255
-                if np.sum(mask) == 0:
-                    continue
-
-                # Run-length strokes
-                col_strokes = PathOptimizer.dither_to_run_length_strokes(
-                    mask, min_run_length=min_run_len, max_gap_to_merge=1
-                )
-                if not col_strokes:
-                    continue
-
-                # Optimize within this color
-                col_strokes_opt = PathOptimizer.optimize_stroke_order(col_strokes)
-
-                for s in col_strokes_opt:
-                    all_strokes.append(s)
-                    all_colors.append(col_name)
-
-            strokes = all_strokes
-            stroke_colors = all_colors
-
-            # Fine Vector Line Art Reinforcement (Inks prominent facial features on top in crisp black)
-            if enable_contour_reinforce:
-                subject_edges = cv2.Canny(gray_np, canny_low, canny_high)
-                if remove_dark_bg:
-                    subject_edges[border_bg] = 0
-                contour_strokes = PathOptimizer.extract_contours_as_strokes(
-                    subject_edges, epsilon=0.8, min_contour_len=3
-                )
-                if contour_strokes:
-                    contour_opt = PathOptimizer.optimize_stroke_order(contour_strokes)
-                    for cs in contour_opt:
-                        strokes.append(cs)
-                        stroke_colors.append("black")
-                    rendered_rgb[subject_edges > 0] = [15, 15, 15]
-
-            preview_pil = Image.fromarray(rendered_rgb)
-
-        elif mode == DrawingMode.ANIME_COLOR:
+        if mode == DrawingMode.ANIME_COLOR:
             # 1. Bilateral filter for cell-shaded smooth color fields
             filtered_rgb = cv2.bilateralFilter(rgb_np, d=9, sigmaColor=75, sigmaSpace=75)
             # 2. Extract sharp lineart edges
@@ -544,6 +479,30 @@ class ImageProcessingEngine:
             )
 
         return strokes, stroke_colors, preview_pil
+
+    @staticmethod
+    def _process_portrait(rgb, black_mode, preserve_details, max_strokes, target_time,
+                          canvas_size, point_delay, stroke_delay):
+        height, width = rgb.shape[:2]
+        size = (width, height)
+        while True:
+            sample = rgb if size == (width, height) else cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+            indices = quantize_portrait(sample, black_mode, preserve_details)
+            strokes, colors = trace_color_runs(indices)
+            estimate = estimate_portrait_seconds(
+                strokes, colors, size, canvas_size, point_delay, stroke_delay
+            )
+            # Leave time for the player to submit. Reduce sampling across the whole image
+            # instead of cutting off later colors or the bottom half of the portrait.
+            time_ratio = estimate / max(1, target_time - 4) if target_time > 0 else 0
+            count_ratio = len(strokes) / max_strokes if max_strokes > 0 else 0
+            ratio = max(time_ratio, count_ratio)
+            if ratio <= 1 or max(size) <= 1:
+                break
+            factor = min(0.92, max(0.45, 0.96 / ratio ** 0.5))
+            size = tuple(max(1, int(dim * factor)) for dim in size)
+
+        return strokes, colors, Image.fromarray(render_portrait(size, strokes, colors))
 
     @staticmethod
     def calculate_estimated_time(

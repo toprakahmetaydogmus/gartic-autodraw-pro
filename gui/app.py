@@ -11,14 +11,18 @@ import time
 import threading
 import winsound
 from typing import Optional, List, Tuple
-from PIL import Image
+from PIL import Image, ImageGrab
+import numpy as np
 import customtkinter as ctk
 import win32api
 import win32con
+import win32gui
 
 from core.win32_mouse import Win32MouseController
 from core.image_processor import ImageProcessingEngine, DrawingMode
 from core.path_optimizer import PathOptimizer
+from core.portrait import PORTRAIT_BLACK_MODES, estimate_portrait_seconds, portrait_interpolation_step
+from core.runtime_paths import state_directory
 from core.web_search import ImageSearchEngine
 from core.hotkeys import GlobalHotkeyManager
 from core.screen_scanner import ScreenScannerCV, ScreenResolutionPresets
@@ -33,7 +37,8 @@ from gui.smart_calibrator import (
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
-CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "settings.json")
+CONFIG_PATH = state_directory() / "settings.json"
+BRUSH_CHOICES = ("Otomatik", "En ince", "İnce", "Orta")
 
 
 class GarticAutoDrawApp(ctk.CTk):
@@ -57,11 +62,15 @@ class GarticAutoDrawApp(ctk.CTk):
 
         # State Variables
         self.current_image: Optional[Image.Image] = None
+        self.image_directory = os.path.join(os.path.expanduser("~"), "Downloads")
         self.preview_image: Optional[Image.Image] = None
         self.processed_strokes: List[List[Tuple[int, int]]] = []
         self.stroke_colors: Optional[List[str]] = None
+        self.processed_mode = None
+        self.processed_round_time = 0.0
         self.is_processing = False
-        self.is_counting_down = False
+        self.processing_pending = False
+        self.countdown_job = None
         self.draw_thread: Optional[threading.Thread] = None
 
         # Speed defaults (optimal for HTML5 canvas games)
@@ -92,12 +101,12 @@ class GarticAutoDrawApp(ctk.CTk):
 
         # Setup Global Hotkeys
         self.hotkeys = GlobalHotkeyManager(
-            on_start=self._start_drawing_with_countdown,
+            on_start=lambda: self.after(0, self._start_drawing_with_countdown),
             on_pause_toggle=self.mouse_ctrl.toggle_pause,
-            on_emergency_stop=self.emergency_stop,
+            on_emergency_stop=lambda: self.after(0, self.emergency_stop),
             on_test_bounds=self.test_canvas_bounds,
             on_calibrate=self.open_two_click_calibration,
-            on_test_pen=self.test_pen_tool,
+            on_test_pen=lambda: self.after(0, self.test_pen_tool),
         )
         self.hotkeys.start()
 
@@ -121,16 +130,18 @@ class GarticAutoDrawApp(ctk.CTk):
             "canvas_h": 720,
             "speed": "Gartic Phone Standart (1.8ms - Önerilen)",
             "mode": DrawingMode.REALISTIC_COLOR,
-            "contrast": 1.30,
-            "brightness": 1.05,
-            "sharpness": 1.50,
-            "saturation": 1.35,
+            "contrast": 1.08,
+            "brightness": 1.02,
+            "sharpness": 1.12,
+            "saturation": 1.04,
             "invert": False,
-            "max_dim": 360,
+            "max_dim": 420,
             "remove_dark_bg": True,
             "dark_thresh": 60,
             "enable_contour_reinforce": True,
             "auto_select_pen": True,
+            "portrait_black": PORTRAIT_BLACK_MODES[0],
+            "brush_size": BRUSH_CHOICES[0],
             "auto_second_monitor": True,
         }
         if os.path.exists(CONFIG_PATH):
@@ -150,6 +161,10 @@ class GarticAutoDrawApp(ctk.CTk):
             "canvas_w": cw,
             "canvas_h": ch,
             "mode": self.mode_selector.get(),
+            "speed": self.speed_selector.get(),
+            "round_time": self.combo_round_time.get(),
+            "portrait_black": self.portrait_black_selector.get(),
+            "brush_size": self.brush_size_selector.get(),
             "contrast": float(self.slider_contrast.get()),
             "brightness": float(self.slider_brightness.get()),
             "sharpness": float(self.slider_sharpness.get()),
@@ -167,6 +182,7 @@ class GarticAutoDrawApp(ctk.CTk):
             self.settings["palette_black"] = list(coord_black)
             self.settings["palette_peach"] = list(coord_peach)
         try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
             with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.settings, f, indent=4)
         except Exception:
@@ -367,6 +383,14 @@ class GarticAutoDrawApp(ctk.CTk):
             height=36,
         )
         btn_file.pack(fill="x", padx=10, pady=4)
+        ctk.CTkButton(
+            tab_quick,
+            text="Windows Galerisi’ni Aç",
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.open_windows_gallery,
+            height=34,
+        ).pack(fill="x", padx=10, pady=4)
 
         url_frame = ctk.CTkFrame(tab_quick, fg_color="transparent")
         url_frame.pack(fill="x", padx=10, pady=6)
@@ -436,7 +460,7 @@ class GarticAutoDrawApp(ctk.CTk):
         # ONE-CLICK ULTRA MAX PRO QUALITY PRESET BUTTON
         btn_ultra_max = ctk.CTkButton(
             box,
-            text="👑 ULTRA MAX PRO KALİTE (En İnce Hat & Canlı Ten)",
+            text="Doğal Portre · İnce Fırça",
             font=ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             fg_color="#8b5cf6",
             hover_color="#7c3aed",
@@ -491,8 +515,7 @@ class GarticAutoDrawApp(ctk.CTk):
         self.mode_selector.set(self.settings.get("mode", DrawingMode.REALISTIC_COLOR))
         self.mode_selector.pack(fill="x", padx=12, pady=4)
 
-        # Round Time Budget Guarantee Dropdown
-        ctk.CTkLabel(box, text="⏱️ Round Süre Garantisi (Otomatik Sığdır):", font=ctk.CTkFont(size=11, weight="bold"), text_color="#f59e0b").pack(anchor="w", padx=12, pady=(4, 2))
+        ctk.CTkLabel(box, text="Tur süresi hedefi", font=ctk.CTkFont(size=11, weight="bold"), text_color="#f59e0b").pack(anchor="w", padx=12, pady=(4, 2))
         self.combo_round_time = ctk.CTkComboBox(
             box,
             values=[
@@ -506,13 +529,23 @@ class GarticAutoDrawApp(ctk.CTk):
             fg_color="#1e293b",
             button_color="#334155",
         )
-        self.combo_round_time.set("70 sn (80s Round İçin - Önerilen)")
+        self.combo_round_time.set(self.settings.get("round_time", "70 sn (80s Round İçin - Önerilen)"))
         self.combo_round_time.pack(fill="x", padx=12, pady=4)
+
+        ctk.CTkLabel(box, text="Portrede siyah kullanımı", font=ctk.CTkFont(size=12)).pack(
+            anchor="w", padx=12, pady=(4, 2)
+        )
+        self.portrait_black_selector = ctk.CTkOptionMenu(
+            box, values=list(PORTRAIT_BLACK_MODES), command=lambda _: self.reprocess_image_async(),
+            fg_color="#334155", button_color="#475569",
+        )
+        self.portrait_black_selector.set(self.settings.get("portrait_black", PORTRAIT_BLACK_MODES[0]))
+        self.portrait_black_selector.pack(fill="x", padx=12, pady=(0, 4))
 
         # Clean Dark Background Switch (Key for dark room / Discord screenshots!)
         self.switch_clean_bg = ctk.CTkSwitch(
             box,
-            text="🧹 Koyu Arka Planı Temizle (Yalnızca Yüz)",
+            text="Koyu kenar arka planını temizle",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="#38bdf8",
             command=self.reprocess_image_async,
@@ -526,7 +559,7 @@ class GarticAutoDrawApp(ctk.CTk):
         # Contour Reinforcement Switch (Vector Line-Art Details)
         self.switch_reinforce = ctk.CTkSwitch(
             box,
-            text="✍️ Keskin Vektör Hatları Ekle (En İnce Kalem)",
+            text="Portrede kaynak kenar detayını koru",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="#10b981",
             command=self.reprocess_image_async,
@@ -538,13 +571,21 @@ class GarticAutoDrawApp(ctk.CTk):
         # Auto Select Pen Tool Switch
         self.switch_auto_pen = ctk.CTkSwitch(
             box,
-            text="🖌️ Otomatik Kalem Aracını Seç (Gartic Pen)",
+            text="Kalem ve fırçayı ekrandan seç",
             font=ctk.CTkFont(size=12, weight="bold"),
             text_color="#f59e0b",
         )
         if self.settings.get("auto_select_pen", True):
             self.switch_auto_pen.select()
         self.switch_auto_pen.pack(anchor="w", padx=12, pady=(4, 6))
+        ctk.CTkLabel(box, text="Fırça inceliği", font=ctk.CTkFont(size=12)).pack(
+            anchor="w", padx=12, pady=(2, 2)
+        )
+        self.brush_size_selector = ctk.CTkOptionMenu(
+            box, values=list(BRUSH_CHOICES), fg_color="#334155", button_color="#475569",
+        )
+        self.brush_size_selector.set(self.settings.get("brush_size", BRUSH_CHOICES[0]))
+        self.brush_size_selector.pack(fill="x", padx=12, pady=(0, 4))
 
         # Dark Background Threshold Slider
         ctk.CTkLabel(box, text="Arka Plan Temizleme Eşiği:", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=12, pady=(2, 0))
@@ -614,7 +655,7 @@ class GarticAutoDrawApp(ctk.CTk):
                 "Ultra Hızlı (0.8ms)",
                 "Güvenli & Yavaş (3.5ms)",
             ],
-            command=lambda v: self._update_speed_settings(),
+            command=lambda _: self._update_speed_settings(reprocess=True),
             fg_color="#334155",
             button_color="#475569",
         )
@@ -622,7 +663,7 @@ class GarticAutoDrawApp(ctk.CTk):
         self.speed_selector.pack(fill="x", padx=12, pady=4)
         self._update_speed_settings()
 
-    def _update_speed_settings(self):
+    def _update_speed_settings(self, *, reprocess=False):
         speed_str = self.speed_selector.get()
         if "0.8ms" in speed_str:
             self.active_p_delay = 0.0008
@@ -633,6 +674,8 @@ class GarticAutoDrawApp(ctk.CTk):
         else:
             self.active_p_delay = 0.0018
             self.active_s_delay = 0.004
+        if reprocess:
+            self.reprocess_image_async()
 
     def _build_preview_canvas(self, parent):
         """Side-by-side or stacked dual previews: Original vs Gartic Render."""
@@ -652,7 +695,7 @@ class GarticAutoDrawApp(ctk.CTk):
 
         lbl_sim = ctk.CTkLabel(
             title_frame,
-            text="🎨 Gartic Phone Renkli Tuval Simülasyonu (Birebir Çizilecek Şekil)",
+            text="Çizim planı önizlemesi",
             font=ctk.CTkFont(family="Segoe UI", size=14, weight="bold"),
             text_color="#38bdf8",
         )
@@ -774,7 +817,14 @@ class GarticAutoDrawApp(ctk.CTk):
             success, msg, data = ScreenScannerCV.scan_and_calibrate()
 
             def _apply():
+                if not success:
+                    self.lbl_progress_status.configure(
+                        text="Gartic paleti bulunamadı. Çizim ekranını görünür yapıp tekrar tarayın.",
+                        text_color="#f59e0b",
+                    )
+                    return
                 cx, cy, cw, ch = data["canvas"]
+                self.settings["canvas_manual"] = False
                 self.calibrator.set_bounds(cx, cy, cw, ch)
                 pt_b = data["palette_black"]
                 pt_p = data["palette_peach"]
@@ -782,14 +832,11 @@ class GarticAutoDrawApp(ctk.CTk):
                 self.lbl_canvas_badge.configure(text=f"🎯 Tuval: {cw}x{ch}px (X={cx}, Y={cy}) | 18 Renk Hazır")
                 self._save_settings()
 
-                if success:
-                    self.lbl_progress_status.configure(text=msg, text_color="#10b981")
-                    try:
-                        winsound.Beep(1600, 200)
-                    except Exception:
-                        pass
-                else:
-                    self.lbl_progress_status.configure(text=msg, text_color="#f59e0b")
+                self.lbl_progress_status.configure(text=msg, text_color="#10b981")
+                try:
+                    winsound.Beep(1600, 200)
+                except Exception:
+                    pass
 
                 self.show_visual_border()
 
@@ -811,6 +858,7 @@ class GarticAutoDrawApp(ctk.CTk):
         pt_b = preset["palette_black"]
         pt_p = preset["palette_peach"]
 
+        self.settings["canvas_manual"] = True
         self.calibrator.set_bounds(cx, cy, cw, ch)
         self.img_engine.palette_mgr.calibrate_from_two_corners(pt_b[0], pt_b[1], pt_p[0], pt_p[1])
         self.lbl_canvas_badge.configure(text=f"🎯 Tuval: {cw}x{ch}px ({choice.split()[0]})")
@@ -826,30 +874,18 @@ class GarticAutoDrawApp(ctk.CTk):
         One-click complete setup: configures centered 2K canvas, realistic color mode,
         synchronizes 18 palette buttons, background cleaning, and displays the visual border.
         """
+        self.settings["canvas_manual"] = False
         self.calibrator.set_2k_preset()
         cx, cy, cw, ch = self.calibrator.get_bounds()
         self.lbl_canvas_badge.configure(text=f"🎯 Tuval: {cw}x{ch}px (X={cx}, Y={cy})")
         self.img_engine.palette_mgr.calibrate_relative_to_canvas(cx, cy, cw, ch)
 
-        # Set best photoreal color settings
-        self.mode_selector.set(DrawingMode.REALISTIC_COLOR)
-        self.slider_contrast.set(1.30)
-        self.slider_brightness.set(1.05)
-        self.slider_sharpness.set(1.50)
-        if hasattr(self, "slider_saturation"):
-            self.slider_saturation.set(1.35)
-        self.slider_max_dim.set(360)
         self.switch_clean_bg.select()
         self.slider_dark_thresh.set(40)
         self.speed_selector.set("Gartic Phone Standart (1.8ms - Önerilen)")
         self._update_speed_settings()
+        self.apply_ultra_max_quality()
         self._save_settings()
-
-        self.lbl_progress_status.configure(
-            text="⚡ 2K Gartic Phone 18 Renk Paleti ve Tuval Kusursuz Ayarlandı!",
-            text_color="#10b981",
-        )
-        self.reprocess_image_async()
         self.show_visual_border()
 
     def show_visual_border(self):
@@ -914,68 +950,44 @@ class GarticAutoDrawApp(ctk.CTk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def test_pen_tool(self):
-        """
-        Visually moves mouse directly to Pen Tool (Row 0, Col 0 - Pencil),
-        Extra-Fine Brush Dot 1, and Black color in Gartic Phone so the user
-        can see the cursor hit the exact right tools live without misclicking.
-        """
-        cx = self.settings.get("canvas_x", 490)
-        cy = self.settings.get("canvas_y", 220)
-        cw = self.settings.get("canvas_w", 1560)
-        ch = self.settings.get("canvas_h", 1050)
-        pen_x = self.settings.get("pen_tool", [int(round(cx + cw + (cw * 0.0590))), int(round(cy + (ch * 0.3667)))])[0]
-        pen_y = self.settings.get("pen_tool", [int(round(cx + cw + (cw * 0.0590))), int(round(cy + (ch * 0.3667)))])[1]
-        dot1_x = self.settings.get("brush_dot1", [int(round(cx + (cw * 0.1090))), int(round(cy + (ch * 1.0743)))])[0]
-        dot1_y = self.settings.get("brush_dot1", [int(round(cx + (cw * 0.1090))), int(round(cy + (ch * 1.0743)))])[1]
-        black_coord = self.settings.get("palette_black", [155, 598])
+        """Select the detected pen and brush in the drawing tab."""
+        if self.countdown_job is not None or (self.draw_thread and self.draw_thread.is_alive()):
+            return
+        target = ScreenScannerCV.focus_gartic_browser_window()
+        if not target:
+            self._drawing_start_error("Önce Gartic çizim sekmesini açın, ardından F7’ye basın.")
+            return
 
-        def _worker():
-            # 1. Pen Tool (Row 0, Col 0)
-            self.lbl_progress_status.configure(
-                text=f"✏️ [F7] Kalem Aracı (Row 0, Col 0 - Kalem) Seçiliyor: ({pen_x}, {pen_y})",
-                text_color="#38bdf8",
-            )
-            self.mouse_ctrl.set_cursor_pos(pen_x, pen_y)
-            time.sleep(0.12)
-            self.mouse_ctrl.mouse_down()
-            time.sleep(0.06)
-            self.mouse_ctrl.mouse_up()
-            time.sleep(0.35)
-
-            # 2. Extra Fine Brush Dot 1
-            self.lbl_progress_status.configure(
-                text=f"🖌️ [F7] İnce Fırça Boyutu (Dot 1) Seçiliyor: ({dot1_x}, {dot1_y})",
-                text_color="#38bdf8",
-            )
-            self.mouse_ctrl.set_cursor_pos(dot1_x, dot1_y)
-            time.sleep(0.12)
-            self.mouse_ctrl.mouse_down()
-            time.sleep(0.06)
-            self.mouse_ctrl.mouse_up()
-            time.sleep(0.35)
-
-            # 3. Black color in palette
-            self.lbl_progress_status.configure(
-                text=f"🎨 [F7] Siyah Renk Seçiliyor: ({black_coord[0]}, {black_coord[1]})",
-                text_color="#38bdf8",
-            )
-            self.mouse_ctrl.set_cursor_pos(black_coord[0], black_coord[1])
-            time.sleep(0.12)
-            self.mouse_ctrl.mouse_down()
-            time.sleep(0.06)
-            self.mouse_ctrl.mouse_up()
-            time.sleep(0.2)
-
-            self.lbl_progress_status.configure(
-                text="✅ Kalem Aracı & İnce Fırça Başarıyla Seçildi! Çember/Daire değil, gerçek Kalem devrede.",
-                text_color="#10b981",
-            )
+        def select():
+            if self.countdown_job is not None or (self.draw_thread and self.draw_thread.is_alive()):
+                return
             try:
-                winsound.Beep(1800, 200)
-            except Exception:
-                pass
+                rgb, origin, swatches, canvas = self._read_gartic_view(target)
+            except (OSError, win32gui.error):
+                self._drawing_start_error("Gartic ekranı okunamadı. Çizim sekmesinde F7’yi tekrar deneyin.")
+                return
+            if canvas is None:
+                self._drawing_start_error("Tuval algılanamadı. Çizim ekranında F7’ye basın.")
+                return
+            size = self.preview_image.size if self.preview_image else (400, 400)
+            points = self._brush_click_points(rgb, origin, swatches, canvas, canvas[2:], size)
+            if not points or not all(self._point_in_window(point, target) for point in points):
+                self._drawing_start_error("Fırça düğmeleri okunamadı. Beş boyut düğmesini görünür yapın.")
+                return
+            if win32gui.GetForegroundWindow() != target:
+                self._drawing_start_error("Gartic çizim sekmesini önde tutun.")
+                return
+            for point in points:
+                if win32gui.GetForegroundWindow() != target:
+                    return
+                if not self.mouse_ctrl.click(
+                    *point, delay=0.025,
+                    can_click=lambda: win32gui.GetForegroundWindow() == target and self._point_in_window(point, target),
+                ):
+                    return
+            self.lbl_progress_status.configure(text="Kalem ve fırça boyutu seçildi.", text_color="#10b981")
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self.after(200, select)
 
     def toggle_monitor_placement(self):
         """Switches window between Monitor 1 and Monitor 2 cleanly."""
@@ -1041,30 +1053,46 @@ class GarticAutoDrawApp(ctk.CTk):
                 text_color="#f59e0b",
             )
 
+    def open_windows_gallery(self):
+        try:
+            os.startfile("shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}")
+        except OSError:
+            self.lbl_progress_status.configure(
+                text="Windows Galerisi açılamadı.", text_color="#ef4444"
+            )
+            return
+        self.lbl_progress_status.configure(
+            text="Galeride resmi seçip Ctrl+C yapın. Sonra burada Ctrl+V’ye basın.",
+            text_color="#38bdf8",
+        )
+
     def browse_file(self):
         """Opens file dialog for local images."""
         from tkinter import filedialog
 
-        path = filedialog.askopenfilename(
-            title="Çizilecek Resmi Seçin",
-            filetypes=[
-                (
-                    "Tüm Resim Formatları",
-                    "*.png *.jpg *.jpeg *.webp *.bmp *.gif",
-                ),
-                ("PNG Dosyaları", "*.png"),
-                ("JPEG Dosyaları", "*.jpg *.jpeg"),
-            ],
-        )
-        if path:
-            try:
-                raw_img = Image.open(path)
-                img = self.search_engine.ensure_rgb_white_bg(raw_img)
+        initial_dir = self.image_directory
+        if not os.path.isdir(initial_dir):
+            initial_dir = os.path.expanduser("~")
+        try:
+            path = filedialog.askopenfilename(
+                parent=self,
+                initialdir=initial_dir,
+                title="Çizilecek Resmi Seçin",
+                filetypes=[
+                    ("Tüm Resim Formatları", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"),
+                    ("PNG Dosyaları", "*.png"),
+                    ("JPEG Dosyaları", "*.jpg *.jpeg"),
+                ],
+            )
+            if path:
+                with Image.open(path) as raw_img:
+                    img = self.search_engine.ensure_rgb_white_bg(raw_img).copy()
+                self.image_directory = os.path.dirname(path)
                 self.set_active_image(img)
-            except Exception as e:
-                self.lbl_progress_status.configure(
-                    text=f"Dosya açılamadı: {e}", text_color="#ef4444"
-                )
+        except OSError as e:
+            self.lbl_progress_status.configure(
+                text=f"Dosya açılamadı: {e}", text_color="#ef4444"
+            )
 
     def load_from_url(self):
         """Downloads image from direct web URL."""
@@ -1161,32 +1189,23 @@ class GarticAutoDrawApp(ctk.CTk):
         self.canvas_orig.image = ctk_img
 
     def apply_ultra_max_quality(self):
-        """One-click applies the absolute best settings: ultra resolution, crisp lineart, radiant skin tones."""
+        """Preserve photo tones and make the live controls choose a narrow brush."""
         self.mode_selector.set(DrawingMode.REALISTIC_COLOR)
         self.slider_max_dim.set(420)
-        self.slider_contrast.set(1.25)
-        self.slider_saturation.set(1.35)
-        self.slider_sharpness.set(1.50)
-        self.slider_brightness.set(1.05)
-        self.slider_dark_thresh.set(35)
-        if hasattr(self, "switch_reinforce") and not self.switch_reinforce.get():
-            self.switch_reinforce.select()
+        self.slider_contrast.set(1.08)
+        self.slider_saturation.set(1.04)
+        self.slider_sharpness.set(1.12)
+        self.slider_brightness.set(1.02)
+        self.switch_reinforce.select()
+        self.switch_auto_pen.select()
+        self.brush_size_selector.set(BRUSH_CHOICES[0])
         self.reprocess_image_async()
-        self.lbl_progress_status.configure(
-            text="👑 ULTRA MAX PRO KALİTE AKTİF! 420px çözünürlük, en ince hatlar ve canlı ten renkleri ayarlandı.",
-            text_color="#10b981",
-        )
 
     def apply_style_preset(self, style: str):
         """Applies high-impact artistic styles with 1 click."""
         if style == "portrait":
-            self.mode_selector.set(DrawingMode.REALISTIC_COLOR)
-            self.slider_contrast.set(1.25)
-            self.slider_saturation.set(1.35)
-            self.slider_sharpness.set(1.50)
-            self.slider_brightness.set(1.05)
-            self.slider_max_dim.set(420)
-            msg = "👑 Ultra Realist Portre Modu Aktif! (Canlı ten & terracotta gölgeler)"
+            self.apply_ultra_max_quality()
+            return
         elif style == "anime":
             self.mode_selector.set(DrawingMode.ANIME_COLOR)
             self.slider_contrast.set(1.25)
@@ -1223,13 +1242,18 @@ class GarticAutoDrawApp(ctk.CTk):
 
     def reprocess_image_async(self):
         """Runs the vision pipeline in a background thread without blocking UI."""
-        if self.current_image is None or self.is_processing:
+        if self.current_image is None:
+            return
+        if self.is_processing:
+            self.processing_pending = True
             return
 
         self.is_processing = True
+        source = self.current_image
         self.lbl_progress_status.configure(text="🔄 Görsel renklendiriliyor ve optimize ediliyor...", text_color="#38bdf8")
 
         mode = self.mode_selector.get()
+        black_mode = self.portrait_black_selector.get()
         contrast = float(self.slider_contrast.get())
         brightness = float(self.slider_brightness.get())
         sharpness = float(self.slider_sharpness.get())
@@ -1244,19 +1268,20 @@ class GarticAutoDrawApp(ctk.CTk):
         if "55" in round_choice:
             target_time = 55.0
         elif "70" in round_choice:
-            target_time = 72.0
+            target_time = 70.0
         elif "90" in round_choice:
-            target_time = 92.0
+            target_time = 90.0
         else:
             target_time = 0.0
 
         p_delay = self.active_p_delay
         s_delay = self.active_s_delay
+        canvas_size = self.calibrator.get_bounds()[2:]
 
         def _worker():
             try:
                 strokes, colors, preview_pil = self.img_engine.process_image(
-                    self.current_image,
+                    source,
                     mode=mode,
                     contrast=contrast,
                     brightness=brightness,
@@ -1268,17 +1293,32 @@ class GarticAutoDrawApp(ctk.CTk):
                     dark_thresh=dark_thresh,
                     enable_contour_reinforce=reinforce,
                     target_round_time=target_time,
+                    portrait_black=black_mode,
+                    canvas_size=canvas_size,
+                    point_delay=p_delay,
+                    stroke_delay=s_delay,
                 )
 
-                total_pts = sum(len(s) for s in strokes)
-                est_time = ImageProcessingEngine.calculate_estimated_time(
-                    len(strokes), total_pts, point_delay=p_delay, stroke_delay=s_delay
-                )
+                if mode == DrawingMode.REALISTIC_COLOR:
+                    est_time = round(estimate_portrait_seconds(
+                        strokes, colors, preview_pil.size, canvas_size, p_delay, s_delay
+                    ), 1)
+                else:
+                    est_time = ImageProcessingEngine.calculate_estimated_time(
+                        len(strokes), sum(len(s) for s in strokes), point_delay=p_delay, stroke_delay=s_delay
+                    )
 
                 def _apply():
+                    self.is_processing = False
+                    if self.processing_pending:
+                        self.processing_pending = False
+                        self.reprocess_image_async()
+                        return
                     self.processed_strokes = strokes
                     self.stroke_colors = colors
                     self.preview_image = preview_pil
+                    self.processed_mode = mode
+                    self.processed_round_time = target_time
 
                     pw, ph = preview_pil.size
                     scale = min(360 / float(pw), 320 / float(ph), 1.0)
@@ -1295,27 +1335,31 @@ class GarticAutoDrawApp(ctk.CTk):
                         text=f"📊 Çizgi: {len(strokes):,} | Renk Sayısı: {unique_c} | Tahmini Süre: {est_time} sn"
                     )
 
-                    if est_time <= 75.0:
-                        self.lbl_round_warn.configure(
-                            text=f"✅ Gartic Rounduna Uygun ({est_time}s < 80s)",
-                            text_color="#10b981",
-                        )
-                    else:
-                        self.lbl_round_warn.configure(
-                            text=f"⚠️ Süre Biraz Uzun ({est_time}s) - Detayı düşürebilirsiniz",
-                            text_color="#f59e0b",
-                        )
+                    over_budget = target_time > 0 and est_time + 4 > target_time
+                    self.lbl_round_warn.configure(
+                        text="Süre hedefi aşılıyor" if over_budget else f"{pw} × {ph} px çizim planı",
+                        text_color="#f59e0b" if over_budget else "#10b981",
+                    )
 
                     self.lbl_progress_status.configure(
                         text=f"Hazır! Toplam {len(strokes):,} çizgi ({unique_c} renk) optimize edildi.",
                         text_color="#38bdf8",
                     )
-                    self.is_processing = False
 
                 self.after(0, _apply)
             except Exception as e:
-                print(f"İşleme hatası: {e}")
-                self.is_processing = False
+                def _failed(message=str(e)):
+                    self.is_processing = False
+                    if self.processing_pending:
+                        self.processing_pending = False
+                        self.reprocess_image_async()
+                        return
+                    self.processed_strokes = []
+                    self.lbl_progress_status.configure(
+                        text=f"Görsel işlenemedi: {message}", text_color="#ef4444"
+                    )
+
+                self.after(0, _failed)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1331,6 +1375,7 @@ class GarticAutoDrawApp(ctk.CTk):
         picker.start()
 
     def _on_canvas_selected(self, x: int, y: int, w: int, h: int):
+        self.settings["canvas_manual"] = True
         self.calibrator.set_bounds(x, y, w, h)
         self.img_engine.palette_mgr.calibrate_relative_to_canvas(x, y, w, h)
         self.lbl_canvas_badge.configure(text=f"🎯 Tuval: {w}x{h}px (X={x}, Y={y})")
@@ -1354,127 +1399,237 @@ class GarticAutoDrawApp(ctk.CTk):
         """
         Provides a 3-second audible/visual countdown, activates browser focus, and starts drawing.
         """
-        if not self.processed_strokes or len(self.processed_strokes) == 0:
+        if self.is_processing:
+            self._drawing_start_error("Önizleme hazırlanıyor. Hazır olunca F8’e basın.")
+            return
+        if not self.processed_strokes:
             self.lbl_progress_status.configure(
                 text="⚠️ Çizilecek resim bulunamadı! Önce bir görsel yükleyin.",
                 text_color="#f59e0b",
             )
             return
 
-        if self.mouse_ctrl.is_drawing or self.is_counting_down:
+        if self.countdown_job is not None or (self.draw_thread and self.draw_thread.is_alive()):
             return
 
-        self.is_counting_down = True
+        self.mouse_ctrl.should_abort = False
         self.btn_start.configure(state="disabled")
 
-        def _countdown_worker():
-            # Automatically activate Gartic browser window so drawing clicks hit the canvas
+        def tick(seconds):
+            self.countdown_job = None
+            if seconds:
+                self.lbl_progress_status.configure(
+                    text=f"⏳ Çizim {seconds} saniye içinde başlayacak…", text_color="#f59e0b"
+                )
+                self.countdown_job = self.after(1000, tick, seconds - 1)
+                return
+
+            target = ScreenScannerCV.focus_gartic_browser_window()
+            if not target:
+                self._drawing_start_error("Gartic çizim sekmesini öne alın ve F8’e basın.")
+                return
+            self.countdown_job = self.after(250, self._execute_drawing_now, target)
+
+        tick(3)
+
+    def _drawing_start_error(self, message):
+        self.lbl_progress_status.configure(text=message, text_color="#ef4444")
+        self.btn_start.configure(state="normal")
+
+    @staticmethod
+    def _point_in_window(point, target):
+        hwnd = win32gui.WindowFromPoint(point)
+        return bool(hwnd) and win32gui.GetAncestor(hwnd, win32con.GA_ROOT) == target
+
+    @staticmethod
+    def _read_gartic_view(target):
+        left, top, right, bottom = win32gui.GetWindowRect(target)
+        image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        rgb = np.asarray(image.convert("RGB"))
+        swatches = ScreenScannerCV.detect_palette(rgb)
+        return rgb, (left, top), swatches, ScreenScannerCV.find_drawing_canvas(rgb, swatches)
+
+    @staticmethod
+    def _read_screen_colors(points):
+        try:
+            dc = win32gui.GetDC(0)
+            if not dc:
+                return ()
             try:
-                ScreenScannerCV.focus_gartic_browser_window()
-            except Exception:
-                pass
+                return tuple(win32gui.GetPixel(dc, x, y) for x, y in points)
+            finally:
+                win32gui.ReleaseDC(0, dc)
+        except win32gui.error:
+            return ()
 
-            for sec in [3, 2, 1]:
-                if self.mouse_ctrl.should_abort:
-                    self.is_counting_down = False
-                    self.after(0, lambda: self.btn_start.configure(state="normal"))
-                    return
-                try:
-                    winsound.Beep(900 + (3 - sec) * 200, 120)
-                except Exception:
-                    pass
-                msg = f"⏳ {sec} SANİYE İÇİNDE BAŞLIYOR! (Gartic penceresi öne alındı...)"
-                self.after(0, lambda m=msg: self.lbl_progress_status.configure(text=m, text_color="#f59e0b"))
-                time.sleep(1.0)
+    def _brush_click_points(self, rgb, origin, swatches, canvas, drawing_size, image_size):
+        pen, brushes = ScreenScannerCV.detect_brush_controls(rgb, canvas, swatches)
+        if not pen or not brushes:
+            return []
+        choice = self.brush_size_selector.get()
+        if choice in BRUSH_CHOICES[1:]:
+            index = BRUSH_CHOICES.index(choice) - 1
+        elif self.processed_mode == DrawingMode.REALISTIC_COLOR:
+            row_spacing = min((area - 20) / image for area, image in zip(drawing_size, image_size))
+            button_pitch = (brushes[-1][0] - brushes[0][0]) / 4
+            # Keep dense portrait detail on the smallest brush; thicker lines only fill a coarse grid.
+            index = int(row_spacing >= 0.080 * button_pitch)
+        else:
+            index = 0
+        ox, oy = origin
+        return [(ox + px, oy + py) for px, py in (pen, brushes[index])]
 
-            # Final start sound
-            try:
-                winsound.Beep(1500, 200)
-            except Exception:
-                pass
+    def _execute_drawing_now(self, target):
+        """Draw only after checking the foreground drawing surface, palette and brush."""
+        self.countdown_job = None
+        if self.is_processing or not self.processed_strokes:
+            self._drawing_start_error("Önizleme hazırlanıyor. Hazır olunca tekrar F8’e basın.")
+            return
+        if win32gui.GetForegroundWindow() != target:
+            self._drawing_start_error("Gartic çizim sekmesini öne alın ve F8’e basın.")
+            return
+        try:
+            rgb, (ox, oy), swatches, visible_canvas = self._read_gartic_view(target)
+        except (OSError, win32gui.error):
+            self._drawing_start_error("Gartic ekranı okunamadı. Çizim sekmesinde tekrar F8’e basın.")
+            return
 
-            self.is_counting_down = False
-            self._execute_drawing_now()
-
-        threading.Thread(target=_countdown_worker, daemon=True).start()
-
-    def _execute_drawing_now(self):
-        """Executes actual stroke drawing on canvas with palette color switching."""
         cx, cy, cw, ch = self.calibrator.get_bounds()
-        src_w, src_h = self.preview_image.size if self.preview_image else (400, 400)
+        if visible_canvas is None and not self.settings.get("canvas_manual", False):
+            self._drawing_start_error("Tuval algılanamadı. Çizim ekranında F6 ile alanı seçin.")
+            return
+        if visible_canvas:
+            vx, vy, vw, vh = visible_canvas
+            vx, vy = vx + ox, vy + oy
+            if self.settings.get("canvas_manual", False):
+                if not (vx - 5 <= cx and vy - 5 <= cy and cx + cw <= vx + vw + 5 and cy + ch <= vy + vh + 5):
+                    self._drawing_start_error("Kayıtlı alan tuvalin dışına taşıyor. F6 ile tuvali yeniden seçin.")
+                    return
+            else:
+                cx, cy, cw, ch = vx, vy, vw, vh
+                self.calibrator.set_bounds(cx, cy, cw, ch)
+                self.lbl_canvas_badge.configure(text=f"Tuval: {cw} × {ch} px · {len(swatches)} renk")
+
+        if not all(self._point_in_window((px, py), target)
+                   for px in (cx + 10, cx + cw - 10) for py in (cy + 10, cy + ch - 10)):
+            self._drawing_start_error("Tuval Gartic penceresine sığmıyor. F6 ile yeniden seçin.")
+            return
+
+        strokes = self.processed_strokes
+        stroke_colors = self.stroke_colors
+        color_coords = {name: (ox + px, oy + py) for name, (px, py) in swatches.items()}
+        if any(name not in color_coords or not self._point_in_window(color_coords[name], target)
+               for name in set(stroke_colors or ())):
+            self._drawing_start_error("Renkler okunamadı. Gartic paleti görünürken tekrar F8’e basın.")
+            return
+
+        image_size = self.preview_image.size
+        tool_points = []
+        if self.switch_auto_pen.get():
+            tool_canvas = visible_canvas or (cx - ox, cy - oy, cw, ch)
+            tool_points = self._brush_click_points(rgb, (ox, oy), swatches, tool_canvas, (cw, ch), image_size)
+            if not tool_points or not all(self._point_in_window(point, target) for point in tool_points):
+                self._drawing_start_error(
+                    "Fırça okunamadı. Düğmeleri görünür yapın veya otomatiği kapatıp ince kalemi elle seçin."
+                )
+                return
 
         mapped_strokes = PathOptimizer.map_strokes_to_canvas(
-            self.processed_strokes,
-            src_w=src_w,
-            src_h=src_h,
-            canvas_x=cx,
-            canvas_y=cy,
-            canvas_w=cw,
-            canvas_h=ch,
-            preserve_aspect=True,
-            padding=10,
+            strokes, src_w=image_size[0], src_h=image_size[1],
+            canvas_x=cx, canvas_y=cy, canvas_w=cw, canvas_h=ch,
+            preserve_aspect=True, padding=10,
         )
+        point_delay, stroke_delay = self.active_p_delay, self.active_s_delay
+        portrait = self.processed_mode == DrawingMode.REALISTIC_COLOR
+        slow = point_delay >= 0.0035
+        if portrait:
+            interpolation = portrait_interpolation_step(point_delay)
+        else:
+            mapped_strokes, stroke_colors = PathOptimizer.order_color_bands(
+                mapped_strokes, stroke_colors, cy, ch
+            )
+            interpolation = 3 if slow else 8
 
         self.progress_bar.set(0.0)
+        round_time = self.processed_round_time
+        deadline = time.monotonic() + max(1, round_time - 4) if round_time else None
+        swatch_points = [color_coords[name] for name in ("red", "yellow", "dark_blue") if name in color_coords]
+        palette_sample = self._read_screen_colors(swatch_points) if len(swatch_points) == 3 else ()
+        verify_palette = len(set(palette_sample)) == 3 and all(0 <= color <= 0xFFFFFF for color in palette_sample)
+        next_palette_check = time.monotonic() + 0.7
 
-        # Rock-solid color selector callback for Gartic Phone 18-color palette
+        def _stop_reason():
+            nonlocal next_palette_check
+            if win32gui.GetForegroundWindow() != target:
+                return "Durduruldu: Gartic penceresi odağı kaybetti."
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                return "Süre hedefinde durdu. Bu çizimi göndermek için Gartic’te Bitti’ye basın."
+            if verify_palette and now >= next_palette_check:
+                next_palette_check = now + 0.7
+                current = self._read_screen_colors(swatch_points)
+                changed = sum(
+                    any(abs((old >> shift & 255) - (new >> shift & 255)) > 30 for shift in (0, 8, 16))
+                    for old, new in zip(palette_sample, current)
+                )
+                if changed >= 2:
+                    return "Durduruldu: Gartic çizim ekranı değişti."
+            return None
+
         def _color_cb(color_name: str):
-            coord = self.img_engine.palette_mgr.get_color_coord(color_name)
-            if coord:
-                if self.mouse_ctrl.is_mouse_down:
-                    self.mouse_ctrl.mouse_up()
-                    time.sleep(0.01)
-                self.mouse_ctrl.set_cursor_pos(coord[0], coord[1])
-                time.sleep(0.035)
-                self.mouse_ctrl.mouse_down()
-                time.sleep(0.055)
-                self.mouse_ctrl.mouse_up()
-                time.sleep(0.085)
-
-        # Auto-select Thin Pen tool on Gartic Phone right toolbar AND Extra Fine Brush size (Dot 1) on bottom toolbar
-        if hasattr(self, "switch_auto_pen") and self.switch_auto_pen.get():
-            # 1. Select Pen Tool on right toolbar (Row 0, Col 0 - Pencil)
-            pen_x = self.settings.get("pen_tool", [int(round(cx + cw + (cw * 0.0590))), int(round(cy + (ch * 0.3667)))])[0]
-            pen_y = self.settings.get("pen_tool", [int(round(cx + cw + (cw * 0.0590))), int(round(cy + (ch * 0.3667)))])[1]
-            self.mouse_ctrl.set_cursor_pos(pen_x, pen_y)
-            time.sleep(0.04)
+            coord = color_coords[color_name]
+            if _stop_reason() or not self._point_in_window(coord, target):
+                return False
+            self.mouse_ctrl.set_cursor_pos(*coord)
+            time.sleep(0.024 if slow else 0.014)
+            if self.mouse_ctrl.should_abort or _stop_reason():
+                return False
             self.mouse_ctrl.mouse_down()
-            time.sleep(0.05)
+            time.sleep(0.045 if slow else 0.024)
             self.mouse_ctrl.mouse_up()
-            time.sleep(0.06)
-
-            # 2. Select Extra Fine Brush Size (Dot 1) on bottom toolbar so lines are razor-sharp!
-            dot1_x = self.settings.get("brush_dot1", [int(round(cx + (cw * 0.1090))), int(round(cy + (ch * 1.0743)))])[0]
-            dot1_y = self.settings.get("brush_dot1", [int(round(cx + (cw * 0.1090))), int(round(cy + (ch * 1.0743)))])[1]
-            self.mouse_ctrl.set_cursor_pos(dot1_x, dot1_y)
-            time.sleep(0.04)
-            self.mouse_ctrl.mouse_down()
-            time.sleep(0.05)
-            self.mouse_ctrl.mouse_up()
-            time.sleep(0.08)
-
-        # Pre-select first color (this also focuses browser window cleanly without marking the canvas)
-        if self.stroke_colors and len(self.stroke_colors) > 0:
-            _color_cb(self.stroke_colors[0])
-            time.sleep(0.08)
+            time.sleep(0.065 if slow else 0.030)
+            return True
 
         def _draw_worker():
-            self.mouse_ctrl.draw_stroke_batches(
-                mapped_strokes,
-                point_delay=self.active_p_delay,
-                stroke_delay=self.active_s_delay,
-                interpolation_step=2,
-                color_selector_cb=_color_cb,
-                stroke_colors=self.stroke_colors,
-            )
-            self.after(0, lambda: self.btn_start.configure(state="normal"))
+            try:
+                for point in tool_points:
+                    reason = _stop_reason()
+                    if self.mouse_ctrl.should_abort:
+                        return
+                    if reason or not self._point_in_window(point, target):
+                        self._on_draw_state_change(reason or "Durduruldu: Fırça konumu değişti.")
+                        return
+                    if not self.mouse_ctrl.click(
+                        *point, delay=0.028,
+                        can_click=lambda: not self.mouse_ctrl.should_abort
+                        and _stop_reason() is None and self._point_in_window(point, target),
+                    ):
+                        if not self.mouse_ctrl.should_abort:
+                            self._on_draw_state_change(_stop_reason() or "Durduruldu: Fırça konumu değişti.")
+                        return
+                self.mouse_ctrl.draw_stroke_batches(
+                    mapped_strokes,
+                    point_delay=point_delay,
+                    stroke_delay=stroke_delay,
+                    interpolation_step=interpolation,
+                    color_selector_cb=_color_cb,
+                    stroke_colors=stroke_colors,
+                    reset_abort=False,
+                    stop_reason=_stop_reason,
+                )
+            except (OSError, win32gui.error) as error:
+                self.after(0, self._drawing_start_error, f"Çizim durdu: {error}")
+            finally:
+                self.after(0, lambda: self.btn_start.configure(state="normal"))
 
         self.draw_thread = threading.Thread(target=_draw_worker, daemon=True)
         self.draw_thread.start()
 
     def emergency_stop(self):
         """Emergency panic button: immediately aborts drawing and releases mouse."""
-        self.is_counting_down = False
+        if self.countdown_job is not None:
+            self.after_cancel(self.countdown_job)
+            self.countdown_job = None
         self.mouse_ctrl.emergency_release()
         self.lbl_progress_status.configure(
             text="🛑 ACİL DURDURULDU! Fare serbest bırakıldı.", text_color="#ef4444"
@@ -1500,7 +1655,11 @@ class GarticAutoDrawApp(ctk.CTk):
     def _on_draw_state_change(self, state_text: str):
         def _update():
             if "Tamamlandı" in state_text:
-                self.lbl_progress_status.configure(text=state_text, text_color="#10b981")
+                self.lbl_progress_status.configure(
+                    text="Çizim tamamlandı. Göndermek için Gartic’te Bitti’ye basın.",
+                    text_color="#10b981",
+                )
+                winsound.MessageBeep()
                 self.btn_start.configure(state="normal")
                 self.progress_bar.set(1.0)
             elif "Durduruldu" in state_text or "İptal" in state_text:
@@ -1512,6 +1671,8 @@ class GarticAutoDrawApp(ctk.CTk):
         self.after(0, _update)
 
     def on_closing(self):
+        if self.countdown_job is not None or (self.draw_thread and self.draw_thread.is_alive()):
+            self.emergency_stop()
         self._save_settings()
         self.hotkeys.stop()
         self.destroy()

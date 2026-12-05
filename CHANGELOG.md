@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [2.7.0] - 2026-12-06
+
+- Windows x64 için tek dosyalık EXE ve SHA-256 doğrulama dosyası.
+- Doğal Portre modunda ayarlanabilir siyah kullanımı, kaynak tonlarına yakın gölgeleme ve süre hedefi için ayrıntıyı görselin tamamına dağıtan çizim planı.
+- Çizim ekranından palet, kalem ve fırça boyutu algılama. Çizim bittiğinde Gartic'teki **Bitti** adımı gösterilir.
+- Terminalsiz Windows başlatıcısı, Dosya Gezgini Galerisi için kopyala-yapıştır akışı ve acil durdurma sonrası yeniden başlatma düzeltmesi.
+
+---
+
 ## [2.6.0] - 2026-09-28
 
 ### 🎨 5 Instant Artistic Styles, Round Time Budget Guarantee & Auto-Window Focus

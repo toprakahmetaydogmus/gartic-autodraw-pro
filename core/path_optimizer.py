@@ -4,15 +4,40 @@ Transforms raw pixels and contours into continuous strokes, runs Douglas-Peucker
 compresses scanline dither runs, and executes Greedy TSP Nearest-Neighbor trajectory ordering.
 """
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 import numpy as np
 import cv2
 
 
 class PathOptimizer:
-    """
-    Optimizes drawing paths to minimize pen-up travel time and maximize smoothness.
-    """
+    """Optimizes drawing paths to minimize pen-up travel time and maximize smoothness."""
+
+    @staticmethod
+    def order_color_bands(strokes, colors, top: int, height: int):
+        """Finish nearby rows together while retaining color layers inside each band."""
+        if not colors or len(colors) != len(strokes) or height <= 0:
+            return strokes, colors
+
+        ordered = []
+        bands = [[], [], []]
+        for stroke, color in zip(strokes, colors):
+            if not stroke:
+                continue
+            ys = [y for _, y in stroke]
+            first = max(0, min(2, (min(ys) - top) * 3 // height))
+            last = max(0, min(2, (max(ys) - top) * 3 // height))
+            if first == last:
+                bands[first].append((stroke, color))
+            else:
+                # Keep paths that cross a boundary at their original layer.
+                for band in bands:
+                    ordered.extend(band)
+                    band.clear()
+                ordered.append((stroke, color))
+
+        for band in bands:
+            ordered.extend(band)
+        return [stroke for stroke, _ in ordered], [color for _, color in ordered]
 
     @staticmethod
     def simplify_contour(points: np.ndarray, epsilon: float = 1.0) -> List[Tuple[int, int]]:

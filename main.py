@@ -7,9 +7,19 @@ import sys
 import os
 import io
 import ctypes
+from core.runtime_paths import state_directory
 
 # Fix Turkish Windows console encoding (CP1254 -> UTF-8)
 if sys.platform.startswith("win"):
+    if sys.stderr is None:
+        try:
+            log_directory = state_directory()
+            log_directory.mkdir(parents=True, exist_ok=True)
+            sys.stderr = (log_directory / "gartic-errors.log").open(
+                "a", encoding="utf-8", buffering=1
+            )
+        except OSError:
+            pass
     try:
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")

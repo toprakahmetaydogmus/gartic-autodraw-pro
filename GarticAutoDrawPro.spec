@@ -47,13 +47,13 @@ analysis.binaries = [
 ]
 archive = PYZ(analysis.pure)
 version = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(2, 7, 0, 0), prodvers=(2, 7, 0, 0)),
+    ffi=FixedFileInfo(filevers=(2, 7, 1, 0), prodvers=(2, 7, 1, 0)),
     kids=[
         StringFileInfo([StringTable("040904B0", [
             StringStruct("FileDescription", "Gartic AutoDraw Pro for Windows"),
-            StringStruct("FileVersion", "2.7.0"),
+            StringStruct("FileVersion", "2.7.1"),
             StringStruct("ProductName", "Gartic AutoDraw Pro"),
-            StringStruct("ProductVersion", "2.7.0"),
+            StringStruct("ProductVersion", "2.7.1"),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
     ],

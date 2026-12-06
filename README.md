@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ GARTIC AUTODRAW AI STUDIO PRO (v2.7.0)
+# ⚡ GARTIC AUTODRAW AI STUDIO PRO (v2.7.1)
 ### 🎨 The Ultimate Next-Gen Auto-Draw Engine for Gartic Phone & Gartic.io
 **Ultra-Realistic • 18-Color Official Palette • 2K / 4K Native • Sub-Millisecond Win32 C Driver**
 
@@ -25,7 +25,7 @@
 
 ## Windows EXE
 
-[GitHub Releases](https://github.com/toprakahmetaydogmus/gartic-autodraw-pro/releases/latest) sayfasından Windows x64 EXE dosyasını indirip çalıştırın. EXE ile çalışırken Python kurulumu gerekmez. Release'teki SHA-256 dosyasını PowerShell'de `Get-FileHash .\GarticAutoDrawPro-v2.7.0-win-x64.exe -Algorithm SHA256` çıktısıyla karşılaştırabilirsiniz.
+[GitHub Releases](https://github.com/toprakahmetaydogmus/gartic-autodraw-pro/releases/latest) sayfasından Windows x64 EXE dosyasını indirip çalıştırın. EXE ile çalışırken Python kurulumu gerekmez. Release'teki SHA-256 dosyasını PowerShell'de `Get-FileHash .\GarticAutoDrawPro-v2.7.1-win-x64.exe -Algorithm SHA256` çıktısıyla karşılaştırabilirsiniz.
 
 Bir görsel yükleyin, Gartic Phone çizim ekranını açın ve **F8**'e basın. Doğal Portre modunda siyah kullanımı ve fırça boyutu ayarlanabilir. Çizimi tura göndermek için oyun içindeki **Bitti** düğmesini kullanın. Acil durdurma için **F10** veya **Esc** tuşuna basın.
 

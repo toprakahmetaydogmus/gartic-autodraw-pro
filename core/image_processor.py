@@ -485,6 +485,9 @@ class ImageProcessingEngine:
                           canvas_size, point_delay, stroke_delay):
         height, width = rgb.shape[:2]
         size = (width, height)
+        too_large = None
+        best = None
+        refinements = 0
         while True:
             sample = rgb if size == (width, height) else cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
             indices = quantize_portrait(sample, black_mode, preserve_details)
@@ -498,10 +501,27 @@ class ImageProcessingEngine:
             count_ratio = len(strokes) / max_strokes if max_strokes > 0 else 0
             ratio = max(time_ratio, count_ratio)
             if ratio <= 1 or max(size) <= 1:
-                break
-            factor = min(0.92, max(0.45, 0.96 / ratio ** 0.5))
-            size = tuple(max(1, int(dim * factor)) for dim in size)
+                best = size, strokes, colors
+                if too_large is None or ratio >= 0.95 or refinements >= 2:
+                    break
+                candidate = tuple((low + high) // 2 for low, high in zip(size, too_large))
+                if candidate == size:
+                    break
+                size = candidate
+                refinements += 1
+            elif best is not None:
+                too_large = size
+                candidate = tuple((low + high) // 2 for low, high in zip(best[0], size))
+                if candidate == best[0] or refinements >= 2:
+                    break
+                size = candidate
+                refinements += 1
+            else:
+                too_large = size
+                factor = min(0.92, max(0.45, 0.96 / ratio ** 0.5))
+                size = tuple(max(1, int(dim * factor)) for dim in size)
 
+        size, strokes, colors = best
         return strokes, colors, Image.fromarray(render_portrait(size, strokes, colors))
 
     @staticmethod

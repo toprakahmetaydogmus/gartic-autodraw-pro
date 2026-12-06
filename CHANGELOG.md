@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ---
 
+## [2.7.1] - 2026-12-06
+
+- Doğal Portre modunda palet tonlarını karıştırarak ten rengi ve gölgelerde daha yumuşak geçişler.
+- Palet değişimlerini hesaba katan süre tahmini ve kalan süreye göre önizleme çözünürlüğü seçimi.
+
 ## [2.7.0] - 2026-12-06
 
 - Windows x64 için tek dosyalık EXE ve SHA-256 doğrulama dosyası.
